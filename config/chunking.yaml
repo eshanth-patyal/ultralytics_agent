@@ -1,0 +1,21 @@
+chunking:
+  version: "v1"
+
+  headers:
+    - ["#", "header_1"]
+    - ["##", "header_2"]
+    - ["###", "header_3"]
+    - ["####", "header_4"]
+
+  strip_headers: false
+
+  recursive_splitter:
+    chunk_size: 1200
+    chunk_overlap: 150
+    length_function: "len"
+
+output:
+  format: "jsonl"
+  source_type: "documentation"
+  directory: "data/processed/chunks/documentation"
+  filename: "docs_v1.jsonl"
