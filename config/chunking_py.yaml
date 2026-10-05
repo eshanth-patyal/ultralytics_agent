@@ -1,0 +1,30 @@
+chunking:
+
+  # Python code is chunked structurally using Python AST.
+  # No character-based recursive splitting is used.
+
+  include:
+    module: true
+    class: true
+    function: true
+    method: true
+
+  # Information included in the semantic retrieval footprint
+  footprint:
+    include_signature: true
+    include_docstring: true
+    include_parameters: true
+    include_return_annotation: true
+    include_decorators: true
+    include_base_classes: true
+    include_methods_in_class: true
+
+  # Exact source location is retained so the agent can
+  # fetch the real implementation later.
+  source_location:
+    include_line_numbers: true
+
+output:
+  directory: "data/processed/chunks"
+  filename: "python.jsonl"
+  source_type: "python"
