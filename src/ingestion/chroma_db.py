@@ -22,15 +22,15 @@ CHROMA_PATH = (
     / "docs_v1"
 )
 
+COLLECTION_NAME = "chunkV1_embedA"
 
 client = chromadb.PersistentClient(
     path=str(CHROMA_PATH)
 )
 
 collection = client.get_or_create_collection(
-    name="ultralytics_docs"
+    name=COLLECTION_NAME
 )
-
 
 
 def load_chunks(path: Path):
