@@ -1,6 +1,6 @@
 from pathlib import Path
 import json
-
+import yaml
 import chromadb
 
 PROJECT_ROOT = Path("/home/eshanth/ultralytics_bot/ultralytics_agent")
@@ -22,15 +22,45 @@ CHROMA_PATH = (
     / "docs_v1"
 )
 
+CONFIG_PATH = '/home/eshanth/ultralytics_bot/ultralytics_agent/config/chunking.yaml'
+
+with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    config = yaml.safe_load(f)
+
+chunking_config = config["chunking"]
+splitter_config = chunking_config["recursive_splitter"]
+
+
 COLLECTION_NAME = "chunkV1_embedA"
 
-client = chromadb.PersistentClient(
-    path=str(CHROMA_PATH)
-)
+RUN_METADATA = {
+    "index_version": "docs_v1",
+    "chunking_strategy": "markdown_headers_recursive",
+    "chunk_size": splitter_config['chunk_size'],       # Replace with your actual YAML value
+    "chunk_overlap": splitter_config['chunk_overlap'],     # Replace with your actual YAML value
+    "length_function": splitter_config['length_function'],
+    "embedding_model": "your_embedding_model",  # Replace with actual model
+    "repo_version": "8.4.7",
+}
+RUN_METADATA["chunk_size"] = splitter_config["chunk_size"]
+RUN_METADATA["chunk_overlap"] = splitter_config["chunk_overlap"]
+RUN_METADATA["chunking_strategy"] = "markdown_headers_recursive"
+
+
+client = chromadb.PersistentClient(path=str(CHROMA_PATH))
 
 collection = client.get_or_create_collection(
     name=COLLECTION_NAME
 )
+
+# Preserve existing collection metadata, if any.
+existing_metadata = collection.metadata or {}
+
+collection.modify(
+    metadata={**existing_metadata, **RUN_METADATA}
+)
+
+print("Collection metadata:", collection.metadata)
 
 
 def load_chunks(path: Path):
