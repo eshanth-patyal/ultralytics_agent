@@ -6,7 +6,77 @@ import re
 import pickle
 from pathlib import Path
 
-from rank_bm25 import BM25Okapi
+from rank_bm25 import BM25Plus
+
+import hashlib
+
+INDEX_SCHEMA_VERSION = 2
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+
+    return digest.hexdigest()
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    records = []
+
+    with path.open("r", encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
+            if not line.strip():
+                continue
+
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Invalid JSON in {path}, line {line_number}"
+                ) from exc
+
+            if not isinstance(record, dict):
+                raise ValueError(
+                    f"Expected a JSON object in {path}, "
+                    f"line {line_number}"
+                )
+
+            records.append(record)
+
+    return records
+
+
+def make_chunk_id(record: dict, source_type: str) -> str:
+    # Prefer an existing corpus identifier if available.
+    for key in ("chunk_id", "id"):
+        value = record.get(key)
+        if value is not None and str(value).strip():
+            return str(value)
+
+    # Deterministic fallback for records without IDs.
+    identity = {
+        "source_type": source_type,
+        "relative_path": record.get("relative_path", ""),
+        "qualified_name": record.get("qualified_name", ""),
+        "name": record.get("name", ""),
+        "content": record.get("content", ""),
+    }
+
+    serialized = json.dumps(
+        identity,
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+
+    digest = hashlib.sha256(
+        serialized.encode("utf-8")
+    ).hexdigest()[:24]
+
+    return f"{source_type}:{digest}"
 
 
 PROJECT_ROOT = Path(
@@ -27,8 +97,9 @@ DEFAULT_YAML_PATH = (
     / "data/processed/chunks/yaml.jsonl"
 )
 
-# Preserve identifiers such as:
-# YOLO.train, load_state_dict, model.py, 8.4.7
+
+
+
 TOKEN_PATTERN = re.compile(
     r"[a-zA-Z_][a-zA-Z0-9_]*"
     r"(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*"
@@ -44,49 +115,30 @@ CAMEL_CASE_PATTERN = re.compile(
 
 
 def tokenize(text: str) -> list[str]:
-    """
-    Tokenize natural language and technical identifiers.
+    tokens: list[str] = []
 
-    Retains full identifiers and adds useful subterms.
+    for match in TOKEN_PATTERN.finditer(text):
+        original_token = match.group(0)
+        tokens.append(original_token.lower())
 
-    Example:
-        load_state_dict
-        -> load_state_dict, load, state, dict
+        # Split on separators, preserving repeated components.
+        original_components = re.split(r"[._]+", original_token)
 
-        YOLO.train
-        -> yolo.train, yolo, train
-    """
-    tokens = []
-
-    for match in TOKEN_PATTERN.findall(text):
-        token = match.lower()
-        tokens.append(token)
-
-        # Split dotted names and underscore-separated identifiers.
-        components = re.split(r"[._]+", token)
-
-        for component in components:
+        for component in original_components:
             if not component:
                 continue
 
-            tokens.append(component)
+            # Add individual components only when the original
+            # identifier contains separators.
+            if re.search(r"[._]", original_token):
+                tokens.append(component.lower())
 
-            # Split CamelCase if present in the original identifier.
-            original_components = re.split(r"[._]+", match)
-            original_index = components.index(component)
-
-            if original_index < len(original_components):
-                original = original_components[original_index]
-
-                if original.lower() == component:
-                    camel_parts = CAMEL_CASE_PATTERN.findall(original)
-                    if len(camel_parts) > 1:
-                        tokens.extend(
-                            part.lower() for part in camel_parts
-                        )
+            # Extract CamelCase subterms.
+            camel_parts = CAMEL_CASE_PATTERN.findall(component)
+            if len(camel_parts) > 1:
+                tokens.extend(part.lower() for part in camel_parts)
 
     return tokens
-
 
 
 def get_searchable_text(record: dict) -> str:
@@ -137,32 +189,58 @@ def get_searchable_text(record: dict) -> str:
     return "\n".join(parts)
 
 
-def build_index(jsonl_path: Path, index_path: Path):
-    records = []
+def build_index(
+    jsonl_path: Path,
+    index_path: Path,
+    source_type: str,
+) -> None:
+    records = load_jsonl(jsonl_path)
 
-    with jsonl_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                records.append(json.loads(line))
+    chunk_ids = [
+        make_chunk_id(record, source_type)
+        for record in records
+    ]
 
-    texts = [get_searchable_text(r) for r in records]
+    if len(chunk_ids) != len(set(chunk_ids)):
+        raise ValueError(
+            f"Duplicate chunk IDs in {jsonl_path}. "
+            "Ensure source chunk IDs are unique."
+        )
+
+    texts = [get_searchable_text(record) for record in records]
     tokenized = [tokenize(text) for text in texts]
 
-    index = BM25Okapi(tokenized)
+    # rank_bm25 requires a non-empty corpus.
+    # Persist empty corpora explicitly so loading can handle them.
+    bm25_index = BM25Plus(tokenized) if tokenized else None
+
+    payload = {
+        "index": bm25_index,
+        "records": records,
+        "chunk_ids": chunk_ids,
+        "record_count": len(records),
+        "source_type": source_type,
+        "source_jsonl": str(jsonl_path),
+        "corpus_sha256": sha256_file(jsonl_path),
+        "index_schema_version": INDEX_SCHEMA_VERSION,
+    }
 
     index_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with index_path.open("wb") as f:
-        pickle.dump(
-            {
-                "index": index,
-                "records": records,
-                "schema_version": 1,
-            },
-            f,
-        )
+    # Write to a temporary file before replacing the old index.
+    temp_path = index_path.with_suffix(index_path.suffix + ".tmp")
+
+    try:
+        with temp_path.open("wb") as file:
+            pickle.dump(payload, file, protocol=pickle.HIGHEST_PROTOCOL)
+
+        temp_path.replace(index_path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
 
     print(f"Indexed {len(records)} chunks")
+    print(f"Source SHA-256: {payload['corpus_sha256']}")
     print(f"Saved index to: {index_path}")
 
 
@@ -190,7 +268,7 @@ def main():
         print(f"Output: {index_path}")
         print("=" * 70)
 
-        build_index(jsonl_path, index_path)
+        build_index(jsonl_path, index_path, source_type=name)
 
 
 if __name__ == "__main__":

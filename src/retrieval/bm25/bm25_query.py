@@ -19,49 +19,30 @@ CAMEL_CASE_PATTERN = re.compile(
 )
 
 def tokenize(text: str) -> list[str]:
-    """
-    Tokenize natural language and technical identifiers.
+    tokens: list[str] = []
 
-    Retains full identifiers and adds useful subterms.
+    for match in TOKEN_PATTERN.finditer(text):
+        original_token = match.group(0)
+        tokens.append(original_token.lower())
 
-    Example:
-        load_state_dict
-        -> load_state_dict, load, state, dict
+        # Split on separators, preserving repeated components.
+        original_components = re.split(r"[._]+", original_token)
 
-        YOLO.train
-        -> yolo.train, yolo, train
-    """
-    tokens = []
-
-    for match in TOKEN_PATTERN.findall(text):
-        token = match.lower()
-        tokens.append(token)
-
-        # Split dotted names and underscore-separated identifiers.
-        components = re.split(r"[._]+", token)
-
-        for component in components:
+        for component in original_components:
             if not component:
                 continue
 
-            tokens.append(component)
+            # Add individual components only when the original
+            # identifier contains separators.
+            if re.search(r"[._]", original_token):
+                tokens.append(component.lower())
 
-            # Split CamelCase if present in the original identifier.
-            original_components = re.split(r"[._]+", match)
-            original_index = components.index(component)
-
-            if original_index < len(original_components):
-                original = original_components[original_index]
-
-                if original.lower() == component:
-                    camel_parts = CAMEL_CASE_PATTERN.findall(original)
-                    if len(camel_parts) > 1:
-                        tokens.extend(
-                            part.lower() for part in camel_parts
-                        )
+            # Extract CamelCase subterms.
+            camel_parts = CAMEL_CASE_PATTERN.findall(component)
+            if len(camel_parts) > 1:
+                tokens.extend(part.lower() for part in camel_parts)
 
     return tokens
-
 
 
 def load_index(index_path: Path):
