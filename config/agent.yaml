@@ -1,0 +1,20 @@
+# Change collection_name here after you pick a winning index.
+# The app sidebar can override these for the current session.
+# Embedding model and dimensions are read from the collection metadata.
+
+chat_model: gpt-4o-mini
+top_k: 5
+
+sources:
+  documentation:
+    label: Documentation
+    persist_directory: data/chroma/documentation/docs_v1
+    collection_name: chunk1embed-OpenAI-text-embedding-3-large
+  code:
+    label: Python code
+    persist_directory: data/chroma/code/python_v1
+    collection_name: chunkV1_embed-OpenAI-text-embedding-3-large
+  yaml:
+    label: YAML config
+    persist_directory: data/chroma/config/yaml_v1
+    collection_name: yamlV1_embed-OpenAI-text-embedding-3-large
