@@ -18,52 +18,11 @@ if str(SRC) not in sys.path:
 import streamlit as st
 
 from agent.graph import build_agent, stream_answer
-from agent.search import list_collection_names
-from agent.settings import AgentSettings, SourceSettings, load_settings
+from agent.settings import load_settings
 from app.chat_store import delete_chat, list_chats, load_chat, new_chat, save_chat
 
 
 st.set_page_config(page_title="Ultralytics search", page_icon="🔎", layout="wide")
-
-
-def _apply_sidebar(base: AgentSettings) -> AgentSettings:
-    st.sidebar.header("Collections")
-    st.sidebar.caption(
-        "Defaults come from config/agent.yaml. "
-        "Switch a collection here without editing code. "
-        "Embedding model and size are read from that collection."
-    )
-
-    sources = []
-    for source in base.sources:
-        try:
-            names = list_collection_names(source.persist_directory)
-        except Exception as exc:
-            st.sidebar.error(f"{source.label}: {exc}")
-            names = []
-
-        options = names or [source.collection_name]
-        if source.collection_name not in options:
-            options = [source.collection_name, *options]
-
-        chosen = st.sidebar.selectbox(
-            source.label,
-            options=options,
-            index=options.index(source.collection_name),
-            key=f"collection_{source.key}",
-        )
-        sources.append(
-            SourceSettings(
-                key=source.key,
-                label=source.label,
-                persist_directory=source.persist_directory,
-                collection_name=chosen,
-            )
-        )
-
-    chat_model = st.sidebar.text_input("Chat model", value=base.chat_model)
-    top_k = st.sidebar.number_input("Chunks per search", min_value=1, max_value=20, value=base.top_k)
-    return AgentSettings(chat_model=chat_model.strip() or base.chat_model, top_k=int(top_k), sources=sources)
 
 
 def _ensure_chat() -> None:
@@ -76,17 +35,18 @@ def _render_sources(sources: list[dict]) -> None:
         return
     with st.expander(f"Sources ({len(sources)})"):
         for hit in sources:
-            st.markdown(f"**{hit['path']}**  \n`{hit['source']}` · score {hit['score']}")
+            method = hit.get("method") or "search"
+            st.markdown(
+                f"**{hit['path']}**  \n`{hit['source']}` · {method} · score {hit['score']}"
+            )
             if hit.get("preview"):
                 st.caption(hit["preview"])
 
 
 def main() -> None:
-    base = load_settings()
+    settings = load_settings()
     _ensure_chat()
-    settings = _apply_sidebar(base)
 
-    st.sidebar.divider()
     st.sidebar.header("Chats")
     if st.sidebar.button("New chat", use_container_width=True):
         st.session_state.chat = new_chat()
@@ -107,9 +67,6 @@ def main() -> None:
         st.rerun()
 
     st.title("Ultralytics search")
-    st.caption(
-        " · ".join(f"{source.label}: {source.collection_name}" for source in settings.sources)
-    )
 
     for message in chat["messages"]:
         with st.chat_message(message["role"]):
@@ -162,6 +119,7 @@ def main() -> None:
     if chat.get("title") in (None, "", "New chat"):
         chat["title"] = " ".join(prompt.split())[:60]
     st.session_state.chat = save_chat(chat)
+    st.rerun()
 
 
 if __name__ == "__main__":

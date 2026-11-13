@@ -4,15 +4,8 @@ import chromadb
 
 from agent.embeddings import OpenAIEmbeddingFunction
 from agent.settings import SourceSettings
-
-
-def list_collection_names(persist_directory) -> list[str]:
-    client = chromadb.PersistentClient(path=str(persist_directory))
-    names = []
-    for collection in client.list_collections():
-        name = collection if isinstance(collection, str) else collection.name
-        names.append(name)
-    return sorted(names)
+from retrieval.bm25.retriever import BM25Retriever
+from retrieval.result_schema import RetrievalResult
 
 
 def _embedding_from_metadata(metadata: dict) -> OpenAIEmbeddingFunction:
@@ -30,9 +23,18 @@ def _embedding_from_metadata(metadata: dict) -> OpenAIEmbeddingFunction:
 
 
 class SourceSearch:
-    def __init__(self, source: SourceSettings, top_k: int) -> None:
+    def __init__(
+        self,
+        source: SourceSettings,
+        top_k: int,
+        dense_weight: float = 0.5,
+        bm25_weight: float = 0.5,
+    ) -> None:
         self.source = source
         self.top_k = top_k
+        self.dense_weight = dense_weight
+        self.bm25_weight = bm25_weight
+        self.bm25 = BM25Retriever(source.bm25_index)
 
         client = chromadb.PersistentClient(path=str(source.persist_directory))
         try:
@@ -50,45 +52,125 @@ class SourceSearch:
         self.collection = probe
         self.count = probe.count()
 
-    def search(self, query: str) -> tuple[str, list[dict]]:
-        query = (query or "").strip()
-        if not query or self.count == 0:
-            return "No matching chunks.", []
+    def search(self, query: str, method: str = "hybrid") -> tuple[str, list[dict]]:
+        method = (method or "hybrid").strip().lower()
+        if method == "dense":
+            rows = self._dense_rows(query, self.top_k)
+        elif method == "bm25":
+            rows = self._bm25_rows(query, self.top_k)
+        elif method == "hybrid":
+            rows = self._hybrid_rows(query)
+        else:
+            return "method must be dense, bm25, or hybrid.", []
 
-        vector = self.embedder([query])
-        response = self.collection.query(
-            query_embeddings=vector,
-            n_results=min(self.top_k, self.count),
-            include=["documents", "metadatas", "distances"],
-        )
-
-        ids = response["ids"][0]
-        documents = response["documents"][0]
-        metadatas = response["metadatas"][0]
-        distances = response["distances"][0]
-
-        rows = []
-        for chunk_id, document, raw_metadata, distance in zip(
-            ids, documents, metadatas, distances
-        ):
-            if distance is None:
-                continue
-            meta = dict(raw_metadata or {})
-            content = document or ""
-            # Chroma distance is lower-is-better. Negate it so a higher score is better.
-            score = -float(distance)
-            rows.append((score, str(chunk_id), content, meta))
-
-        rows.sort(key=lambda item: -item[0])
-        hits = [_hit(self.source, *row) for row in rows]
+        rows = rows[: self.top_k]
+        hits = [_hit(self.source, method, *row) for row in rows]
         if not hits:
             return "No matching chunks.", []
         text = "\n\n".join(_block(*row, hit) for row, hit in zip(rows, hits))
         return text, hits
 
+    def _dense_rows(self, query: str, limit: int) -> list[tuple]:
+        query = (query or "").strip()
+        if not query or self.count == 0:
+            return []
 
-def _hit(source: SourceSettings, score: float, chunk_id: str, content: str, meta: dict) -> dict:
-    location = str(meta.get("relative_path", ""))
+        vector = self.embedder([query])
+        response = self.collection.query(
+            query_embeddings=vector,
+            n_results=min(limit, self.count),
+            include=["documents", "metadatas", "distances"],
+        )
+
+        rows = []
+        for chunk_id, document, raw_metadata, distance in zip(
+            response["ids"][0],
+            response["documents"][0],
+            response["metadatas"][0],
+            response["distances"][0],
+        ):
+            if distance is None:
+                continue
+            meta = dict(raw_metadata or {})
+            # Chroma distance is lower-is-better. Negate it so a higher score is better.
+            rows.append((-float(distance), str(chunk_id), document or "", meta))
+
+        rows.sort(key=lambda item: -item[0])
+        return rows
+
+    def _bm25_rows(self, query: str, limit: int) -> list[tuple]:
+        results = self.bm25.search(query, top_k=limit)
+        return [_from_result(result) for result in results]
+
+    def _hybrid_rows(self, query: str) -> list[tuple]:
+        dense_rows = self._dense_rows(query, self.top_k)
+        bm25_rows = self._bm25_rows(query, self.top_k)
+        dense_norm = _minmax([row[0] for row in dense_rows])
+        bm25_norm = _minmax([row[0] for row in bm25_rows])
+
+        merged: dict[str, dict] = {}
+        for (score, chunk_id, content, meta), norm in zip(dense_rows, dense_norm):
+            merged[chunk_id] = {
+                "dense": norm,
+                "bm25": 0.0,
+                "content": content,
+                "meta": meta,
+            }
+        for (score, chunk_id, content, meta), norm in zip(bm25_rows, bm25_norm):
+            item = merged.setdefault(
+                chunk_id,
+                {"dense": 0.0, "bm25": 0.0, "content": content, "meta": meta},
+            )
+            item["bm25"] = norm
+            if not item["content"]:
+                item["content"] = content
+                item["meta"] = meta
+
+        fused = []
+        for chunk_id, item in merged.items():
+            score = (
+                self.dense_weight * item["dense"]
+                + self.bm25_weight * item["bm25"]
+            )
+            fused.append((score, chunk_id, item["content"], item["meta"]))
+
+        fused.sort(key=lambda item: -item[0])
+        return fused
+
+
+def _minmax(scores: list[float]) -> list[float]:
+    if not scores:
+        return []
+    low = min(scores)
+    high = max(scores)
+    if high - low < 1e-12:
+        return [1.0 for _ in scores]
+    return [(score - low) / (high - low) for score in scores]
+
+
+def _from_result(result: RetrievalResult) -> tuple:
+    return (
+        float(result.score),
+        result.chunk_id,
+        result.content or "",
+        dict(result.metadata or {}),
+    )
+
+
+def _hit(
+    source: SourceSettings,
+    method: str,
+    score: float,
+    chunk_id: str,
+    content: str,
+    meta: dict,
+) -> dict:
+    location = str(
+        meta.get("relative_path")
+        or meta.get("file_path")
+        or meta.get("path")
+        or ""
+    )
     line_start = meta.get("line_start")
     line_end = meta.get("line_end")
     if line_start and line_end:
@@ -96,6 +178,7 @@ def _hit(source: SourceSettings, score: float, chunk_id: str, content: str, meta
 
     return {
         "source": source.key,
+        "method": method,
         "label": source.label,
         "path": location,
         "chunk_id": chunk_id,
@@ -111,7 +194,7 @@ def _block(score, chunk_id, content, meta, hit) -> str:
         if value:
             extra.append(f"{key}: {value}")
 
-    header = f"[{hit['label']}] {hit['path']} (score {hit['score']})"
+    header = f"[{hit['label']} | {hit['method']}] {hit['path']} (score {hit['score']})"
     if extra:
         header += "\n" + "\n".join(extra)
     content = (content or "").strip()

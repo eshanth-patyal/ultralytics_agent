@@ -1,20 +1,31 @@
-# Change collection_name here after you pick a winning index.
-# The app sidebar can override these for the current session.
+# Backend retrieval settings. The Streamlit UI does not expose these.
+# Change collection_name here after a benchmark. Restart the app to pick it up.
 # Embedding model and dimensions are read from the collection metadata.
 
 chat_model: gpt-4o-mini
 top_k: 5
+
+# Hybrid score = dense_weight * normalized dense score
+#              + bm25_weight * normalized BM25 score.
+hybrid_dense_weight: 0.5
+hybrid_bm25_weight: 0.5
+
+# Checkout used when the model asks for the text at a line.
+repo_root: /home/eshanth/ultralytics_bot/ultralytics-8.4.7
 
 sources:
   documentation:
     label: Documentation
     persist_directory: data/chroma/documentation/docs_v1
     collection_name: chunk1embed-OpenAI-text-embedding-3-large
+    bm25_index: data/indexes/bm25/documentation_v1.pkl
   code:
     label: Python code
     persist_directory: data/chroma/code/python_v1
     collection_name: chunkV1_embed-OpenAI-text-embedding-3-large
+    bm25_index: data/indexes/bm25/code_v1.pkl
   yaml:
     label: YAML config
     persist_directory: data/chroma/config/yaml_v1
     collection_name: yamlV1_embed-OpenAI-text-embedding-3-large
+    bm25_index: data/indexes/bm25/yaml_v1.pkl

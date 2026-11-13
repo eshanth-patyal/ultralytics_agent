@@ -4,11 +4,14 @@ import os
 from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
+from typing import Literal, Optional
+
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import create_react_agent
 
+from agent.read_source import read_source_at_line as fetch_source_lines
 from agent.search import SourceSearch
 from agent.settings import PROJECT_ROOT, AgentSettings
 
@@ -20,14 +23,16 @@ os.environ["LANGCHAIN_TRACING_V2"] = "false"
 
 SYSTEM_PROMPT = """You answer questions about the Ultralytics library.
 
-Search before you answer a technical question. You have three tools:
-- search_documentation for usage, concepts, and guides
-- search_code for Python implementations, classes, and functions
-- search_yaml for default config and model YAML
+Search before you answer a technical question. Each search tool takes a method:
+- dense: similar wording and concepts
+- bm25: exact names, such as functions, classes, arguments, and config keys
+- hybrid: both, combined with equal weight
 
-Call more than one tool when a question needs both usage and implementation.
-Base the answer on the retrieved chunks. Cite the file path (and line range when present) for each concrete claim.
-If the chunks do not support an answer, say what you could not find.
+Use bm25 when the question names a specific identifier. Use dense for conceptual questions. Use hybrid when you are unsure. Call more than one source when a question needs both usage and implementation.
+
+When a chunk gives a file and line and you need the exact text, call read_source_at_line.
+Base the answer on the retrieved text. Cite the file path and line range for each concrete claim.
+If the results do not support an answer, say what you could not find.
 Keep the reply direct and practical.
 """
 
@@ -55,39 +60,72 @@ def build_agent(settings: AgentSettings) -> RagAgent:
         )
 
     searches = {
-        source.key: SourceSearch(source, top_k=settings.top_k)
+        source.key: SourceSearch(
+            source,
+            top_k=settings.top_k,
+            dense_weight=settings.hybrid_dense_weight,
+            bm25_weight=settings.hybrid_bm25_weight,
+        )
         for source in settings.sources
     }
     log = RunLog()
 
-    def _run(key: str, query: str) -> str:
+    def _run(key: str, query: str, method: str) -> str:
         try:
-            text, hits = searches[key].search(query)
+            text, hits = searches[key].search(query, method=method)
         except Exception as exc:
-            log.calls.append({"source": key, "query": query, "hits": [], "error": str(exc)})
+            log.calls.append(
+                {"source": key, "query": query, "method": method, "hits": [], "error": str(exc)}
+            )
             return f"Search failed: {exc}"
-        log.calls.append({"source": key, "query": query, "hits": hits})
+        log.calls.append({"source": key, "query": query, "method": method, "hits": hits})
         return text
 
     @tool
-    def search_documentation(query: str) -> str:
+    def search_documentation(
+        query: str,
+        method: Literal["dense", "bm25", "hybrid"],
+    ) -> str:
         """Search Ultralytics markdown documentation."""
-        return _run("documentation", query)
+        return _run("documentation", query, method)
 
     @tool
-    def search_code(query: str) -> str:
+    def search_code(
+        query: str,
+        method: Literal["dense", "bm25", "hybrid"],
+    ) -> str:
         """Search Ultralytics Python source chunks."""
-        return _run("code", query)
+        return _run("code", query, method)
 
     @tool
-    def search_yaml(query: str) -> str:
+    def search_yaml(
+        query: str,
+        method: Literal["dense", "bm25", "hybrid"],
+    ) -> str:
         """Search Ultralytics YAML configs and model definitions."""
-        return _run("yaml", query)
+        return _run("yaml", query, method)
+
+    @tool
+    def read_source_at_line(
+        relative_path: str,
+        line: int,
+        end_line: Optional[int] = None,
+    ) -> str:
+        """Read the Ultralytics file at a line, or from line through end_line."""
+        try:
+            return fetch_source_lines(
+                settings.repo_root,
+                relative_path,
+                line,
+                end_line=end_line,
+            )
+        except Exception as exc:
+            return f"Could not read {relative_path}:{line}: {exc}"
 
     model = ChatOpenAI(model=settings.chat_model, temperature=0, streaming=True)
     graph = create_react_agent(
         model,
-        [search_documentation, search_code, search_yaml],
+        [search_documentation, search_code, search_yaml, read_source_at_line],
         prompt=SYSTEM_PROMPT,
     )
     return RagAgent(settings=settings, graph=graph, log=log, searches=searches)
