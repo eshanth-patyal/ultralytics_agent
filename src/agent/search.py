@@ -52,23 +52,29 @@ class SourceSearch:
         self.collection = probe
         self.count = probe.count()
 
-    def search(self, query: str, method: str = "hybrid") -> tuple[str, list[dict]]:
+    def search(
+        self,
+        query: str,
+        method: str = "hybrid",
+        top_k: int | None = None,
+    ) -> tuple[str, list[dict], list[str]]:
+        limit = self.top_k if top_k is None else max(1, int(top_k))
         method = (method or "hybrid").strip().lower()
         if method == "dense":
-            rows = self._dense_rows(query, self.top_k)
+            rows = self._dense_rows(query, limit)
         elif method == "bm25":
-            rows = self._bm25_rows(query, self.top_k)
+            rows = self._bm25_rows(query, limit)
         elif method == "hybrid":
-            rows = self._hybrid_rows(query)
+            rows = self._hybrid_rows(query, limit)
         else:
-            return "method must be dense, bm25, or hybrid.", []
+            return "method must be dense, bm25, or hybrid.", [], []
 
-        rows = rows[: self.top_k]
+        rows = rows[:limit]
         hits = [_hit(self.source, method, *row) for row in rows]
+        blocks = [_block(*row, hit) for row, hit in zip(rows, hits)]
         if not hits:
-            return "No matching chunks.", []
-        text = "\n\n".join(_block(*row, hit) for row, hit in zip(rows, hits))
-        return text, hits
+            return "No matching chunks.", [], []
+        return "\n\n".join(blocks), hits, blocks
 
     def _dense_rows(self, query: str, limit: int) -> list[tuple]:
         query = (query or "").strip()
@@ -102,9 +108,9 @@ class SourceSearch:
         results = self.bm25.search(query, top_k=limit)
         return [_from_result(result) for result in results]
 
-    def _hybrid_rows(self, query: str) -> list[tuple]:
-        dense_rows = self._dense_rows(query, self.top_k)
-        bm25_rows = self._bm25_rows(query, self.top_k)
+    def _hybrid_rows(self, query: str, limit: int) -> list[tuple]:
+        dense_rows = self._dense_rows(query, limit)
+        bm25_rows = self._bm25_rows(query, limit)
         dense_norm = _minmax([row[0] for row in dense_rows])
         bm25_norm = _minmax([row[0] for row in bm25_rows])
 

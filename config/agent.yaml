@@ -4,6 +4,11 @@
 
 chat_model: gpt-4o-mini
 top_k: 5
+# Verifier can send the search agents back this many times.
+max_retries: 2
+# Each retry raises how many chunks a search returns, up to the cap.
+top_k_step: 3
+max_top_k: 12
 
 # Hybrid score = dense_weight * normalized dense score
 #              + bm25_weight * normalized BM25 score.

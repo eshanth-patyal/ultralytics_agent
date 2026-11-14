@@ -24,6 +24,9 @@ class SourceSettings:
 class AgentSettings:
     chat_model: str
     top_k: int
+    max_retries: int
+    top_k_step: int
+    max_top_k: int
     hybrid_dense_weight: float
     hybrid_bm25_weight: float
     repo_root: Path
@@ -33,6 +36,9 @@ class AgentSettings:
         parts = [
             self.chat_model,
             str(self.top_k),
+            str(self.max_retries),
+            str(self.top_k_step),
+            str(self.max_top_k),
             str(self.hybrid_dense_weight),
             str(self.hybrid_bm25_weight),
             str(self.repo_root),
@@ -70,6 +76,9 @@ def load_settings(path: Path = DEFAULT_CONFIG_PATH) -> AgentSettings:
     return AgentSettings(
         chat_model=raw.get("chat_model", "gpt-4o-mini"),
         top_k=int(raw.get("top_k", 5)),
+        max_retries=int(raw.get("max_retries", 2)),
+        top_k_step=int(raw.get("top_k_step", 3)),
+        max_top_k=int(raw.get("max_top_k", 12)),
         hybrid_dense_weight=float(raw.get("hybrid_dense_weight", 0.5)),
         hybrid_bm25_weight=float(raw.get("hybrid_bm25_weight", 0.5)),
         repo_root=_resolve(raw.get("repo_root", "/home/eshanth/ultralytics_bot/ultralytics-8.4.7")),
