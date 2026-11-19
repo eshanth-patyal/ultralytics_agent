@@ -5,6 +5,7 @@ import chromadb
 from agent.embeddings import OpenAIEmbeddingFunction
 from agent.settings import SourceSettings
 from retrieval.bm25.retriever import BM25Retriever
+from retrieval.fusion import weighted_hybrid_scores
 from retrieval.result_schema import RetrievalResult
 
 
@@ -111,47 +112,31 @@ class SourceSearch:
     def _hybrid_rows(self, query: str, limit: int) -> list[tuple]:
         dense_rows = self._dense_rows(query, limit)
         bm25_rows = self._bm25_rows(query, limit)
-        dense_norm = _minmax([row[0] for row in dense_rows])
-        bm25_norm = _minmax([row[0] for row in bm25_rows])
-
-        merged: dict[str, dict] = {}
-        for (score, chunk_id, content, meta), norm in zip(dense_rows, dense_norm):
-            merged[chunk_id] = {
-                "dense": norm,
-                "bm25": 0.0,
-                "content": content,
-                "meta": meta,
-            }
-        for (score, chunk_id, content, meta), norm in zip(bm25_rows, bm25_norm):
-            item = merged.setdefault(
-                chunk_id,
-                {"dense": 0.0, "bm25": 0.0, "content": content, "meta": meta},
-            )
-            item["bm25"] = norm
+        payloads: dict[str, dict] = {}
+        dense_by_id: dict[str, float] = {}
+        for score, chunk_id, content, meta in dense_rows:
+            dense_by_id[chunk_id] = score
+            payloads[chunk_id] = {"content": content, "meta": meta}
+        bm25_by_id: dict[str, float] = {}
+        for score, chunk_id, content, meta in bm25_rows:
+            bm25_by_id[chunk_id] = score
+            item = payloads.setdefault(chunk_id, {"content": content, "meta": meta})
             if not item["content"]:
                 item["content"] = content
                 item["meta"] = meta
 
-        fused = []
-        for chunk_id, item in merged.items():
-            score = (
-                self.dense_weight * item["dense"]
-                + self.bm25_weight * item["bm25"]
-            )
-            fused.append((score, chunk_id, item["content"], item["meta"]))
-
+        fused_scores = weighted_hybrid_scores(
+            dense_by_id,
+            bm25_by_id,
+            self.dense_weight,
+            self.bm25_weight,
+        )
+        fused = [
+            (score, chunk_id, payloads[chunk_id]["content"], payloads[chunk_id]["meta"])
+            for chunk_id, score in fused_scores.items()
+        ]
         fused.sort(key=lambda item: -item[0])
-        return fused
-
-
-def _minmax(scores: list[float]) -> list[float]:
-    if not scores:
-        return []
-    low = min(scores)
-    high = max(scores)
-    if high - low < 1e-12:
-        return [1.0 for _ in scores]
-    return [(score - low) / (high - low) for score in scores]
+        return fused[:limit]
 
 
 def _from_result(result: RetrievalResult) -> tuple:
